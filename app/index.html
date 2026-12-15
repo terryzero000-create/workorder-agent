@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>工单助手</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif; color: #192b2d; background: #eef3ef; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(48rem, calc(100% - 2rem)); margin: clamp(1.25rem, 6vw, 4.5rem) auto; }
+    header { margin-bottom: 1.3rem; }
+    h1 { margin: 0; font-size: clamp(1.9rem, 5vw, 2.7rem); letter-spacing: -.04em; }
+    header p { margin: .2rem 0 0; color: #465b57; }
+    .panel { background: #fff; border: 1px solid #cfdad3; border-radius: 1rem; overflow: hidden; box-shadow: 0 1rem 3rem #213b2611; }
+    #messages { min-height: 16rem; max-height: 58vh; overflow-y: auto; padding: clamp(.85rem, 3vw, 1.5rem); }
+    .examples, .actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+    .message { max-width: 95%; width: fit-content; margin: .65rem 0; border-radius: .75rem; padding: .65rem .9rem; background: #edf4ef; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .user { margin-left: auto; background: #174d40; color: #fff; }
+    .draft { margin: .7rem 0 1rem; border: 1px solid #a9c5b3; border-radius: .75rem; padding: .9rem; }
+    .draft h2 { font-size: 1.05rem; margin: 0; }
+    .draft p { margin: .45rem 0 .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .draft [role="status"] { margin: .55rem 0 0; color: #365a4d; }
+    form { border-top: 1px solid #dbe4dd; padding: 1rem; display: grid; gap: .45rem; }
+    .composer { display: flex; gap: .55rem; align-items: end; }
+    label { font-weight: 650; }
+    textarea { width: 100%; min-height: 4.2rem; resize: vertical; border: 1px solid #8caa9a; border-radius: .7rem; padding: .65rem; font: inherit; }
+    button { cursor: pointer; border: 1px solid #a9c5b3; border-radius: .65rem; background: #fff; color: inherit; font: inherit; padding: .4rem .75rem; }
+    button.primary { color: #fff; background: #174d40; border-color: #174d40; white-space: nowrap; }
+    button:disabled { cursor: default; opacity: .55; }
+    a { color: #174d40; }
+    :focus-visible { outline: 2px solid #067858; outline-offset: 2px; }
+    footer { margin-top: .75rem; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>工单助手</h1>
+      <p>查询工单，或把故障描述整理成待确认的草稿。</p>
+    </header>
+    <section class="panel" aria-label="工单对话">
+      <div id="messages" role="log" aria-label="对话记录">
+        <div class="examples" aria-label="示例问题">
+          <button type="button">1 号工单现在是什么状态？</button>
+          <button type="button">列出前 5 条高优先级的处理中工单</button>
+          <button type="button">帮我报修，会议室的投影仪无法开机</button>
+        </div>
+      </div>
+      <form id="chat">
+        <label for="message">问题或故障描述</label>
+        <div class="composer">
+          <textarea id="message" maxlength="1000" required></textarea>
+          <button class="primary" id="send" type="submit">发送</button>
+        </div>
+      </form>
+    </section>
+    <footer><a href="/docs">API 调试</a></footer>
+  </main>
+  <script>
+    const form = document.querySelector("#chat");
+    const messages = document.querySelector("#messages");
+    const input = document.querySelector("#message");
+    const send = document.querySelector("#send");
+
+    function message(text, isUser = false) {
+      const entry = document.createElement("p");
+      entry.className = isUser ? "message user" : "message";
+      entry.textContent = text;
+      messages.append(entry);
+      messages.scrollTop = messages.scrollHeight;
+      return entry;
+    }
+
+    async function post(path, body) {
+      const options = { method: "POST" };
+      if (body) {
+        options.headers = { "Content-Type": "application/json" };
+        options.body = JSON.stringify(body);
+      }
+      const response = await fetch(path, options);
+      const data = await response.json();
+      if (!response.ok) {
+        const error = new Error(typeof data.detail === "string" ? data.detail : "请求失败，请稍后重试。");
+        error.status = response.status;
+        throw error;
+      }
+      return data;
+    }
+
+    function addDraft(draft) {
+      const card = document.createElement("article");
+      card.className = "draft";
+      const title = document.createElement("h2");
+      title.textContent = draft.title;
+      const description = document.createElement("p");
+      description.textContent = draft.description;
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const status = document.createElement("p");
+      status.setAttribute("role", "status");
+      for (const [action, label] of [["confirm", "确认建单"], ["cancel", "取消草稿"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        if (action === "confirm") button.className = "primary";
+        button.addEventListener("click", async () => {
+          for (const child of actions.children) child.disabled = true;
+          status.textContent = "正在提交…";
+          try {
+            const result = await post(`/drafts/${encodeURIComponent(draft.id)}/${action}`);
+            status.textContent = result.state === "CONFIRMED" ? `已创建 ${result.ticketId} 号工单。` : "草稿已取消。";
+            actions.remove();
+          } catch (error) {
+            status.textContent = error.status ? error.message : "连接失败，请重试。";
+            if ([404, 409, 410].includes(error.status)) actions.remove();
+            for (const child of actions.children) child.disabled = false;
+          }
+        });
+        actions.append(button);
+      }
+      card.append(title, description, actions, status);
+      messages.append(card);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    document.querySelectorAll(".examples button").forEach(button => {
+      button.addEventListener("click", () => {
+        input.value = button.textContent;
+        input.focus();
+      });
+    });
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const question = input.value.trim();
+      if (send.disabled || !question) return;
+      message(question, true);
+      input.value = "";
+      send.disabled = true;
+      const reply = message("正在处理…");
+      try {
+        const data = await post("/chat", { message: question });
+        reply.textContent = data.answer;
+        if (data.draft) addDraft(data.draft);
+      } catch (error) {
+        reply.textContent = error.status ? error.message : "连接失败，请重试。";
+      } finally {
+        send.disabled = false;
+        messages.scrollTop = messages.scrollHeight;
+      }
+    });
+  </script>
+</body>
+</html>
